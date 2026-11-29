@@ -6,6 +6,8 @@ mdBook site and publishes it through GitHub Pages. The site is a derived artifac
 and search — it is not the source of mathematical truth. That is always the upstream repository
 and its Git history.
 
+Trureturing includes Levent Alpöge’s proofs of the classical Riemann hypothesis and Dirichlet GRH through `import D5.S3.Zeros.GRH`. [D5 entry](https://github.com/the-omega-institute/trureturing/blob/a19094368d5f93838c5f275a589d5846b7818580/D5/S3/Zeros/GRH.lean) · [Frozen declarations](https://github.com/the-omega-institute/trureturing/blob/a19094368d5f93838c5f275a589d5846b7818580/Golden/Frozen/state/D5/S3/Zeros/GRH.lean.json)
+
 A workflow checks the upstream `dev` branch on a nominal 15-minute schedule
 (`7,22,37,52 * * * *` UTC). GitHub may delay or skip scheduled runs, and build and deployment
 time adds to publication latency. A lightweight probe captures one commit SHA and compares it
