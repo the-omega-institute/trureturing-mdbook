@@ -1,0 +1,16 @@
+diff --git a/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs b/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
+index 8edac3c..6364eca 100644
+--- a/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
++++ b/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
+@@ -403,6 +403,11 @@ impl Renderer for HtmlHandlebars {
+             data.remove("is_toc_html");
+         }
+ 
++        // Only the toc helper reads `chapters`, and toc.js and toc.html are written. Each page
++        // below clones `data` and serializes it again for its template, so keeping the whole
++        // table of contents in it makes rendering quadratic in the number of chapters.
++        data.remove("chapters");
++
+         fs::write(
+             destination.join(".nojekyll"),
+             b"This file makes sure that Github Pages doesn't process mdBook's output.\n",

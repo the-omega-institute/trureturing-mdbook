@@ -29,9 +29,17 @@ GENERATOR_INPUTS = (
     "scripts/render_source_links.py", "scripts/render_page_sources.py", "scripts/compact_pages.py",
     "scripts/source_tree.py", "scripts/verify-site.py",
     "scripts/site_freshness.py", "scripts/search_titles.py", "scripts/search_titles.js",
+    "patches/mdbook-0.5.4-render-pages-without-the-toc.patch",
 )
 WORKFLOW_FILE = "pages.yml"
 UNFINISHED_STATUSES = ("in_progress", "queued", "requested", "waiting", "pending")
+NOT_STARTED_STATUSES = ("queued", "requested")
+# GitHub has left a scheduled run queued, with no job, for days. A run it has not started
+# within an hour is not waited for.
+STALLED_QUEUE_SECONDS = 60 * 60
+# Nothing longer is a live run: the probe, build and deploy timeouts (5 + 360 + 10 minutes),
+# a build that first waits for another build of the same ref, and runner queues.
+MAX_RUN_SECONDS = 13 * 60 * 60
 FRESHNESS_POLICY = (
     "Upstream changes are checked on a nominal 15-minute schedule. "
     "GitHub may delay or skip scheduled runs, and builds and deployment take additional time. "
@@ -116,13 +124,26 @@ def probe(upstream: str, ref: str, provenance_url: str, *, force: bool = False) 
     }
 
 
-def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str) -> list[int] | None:
-    """Ids of this workflow's other unfinished runs, or None when GitHub cannot be asked.
+def run_is_stalled(run: dict, now: float) -> bool:
+    """Whether an unfinished run is too old to be still running, judged by its creation time."""
+    try:
+        created = datetime.fromisoformat(str(run["created_at"]).replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError):
+        return False
+    limit = STALLED_QUEUE_SECONDS if run.get("status") in NOT_STARTED_STATUSES else MAX_RUN_SECONDS
+    return now - created > limit
+
+
+def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str,
+                          now: float | None = None) -> list[int] | None:
+    """Ids of this workflow's other live unfinished runs, or None when GitHub cannot be asked.
 
     A scheduled check that found one leaves the update to it instead of queueing behind
-    it, where the next check would cancel it.
+    it, where the next check would cancel it. A stalled run (`run_is_stalled`) is reported
+    and ignored, or it would keep every later check from building.
     """
-    found: set[int] = set()
+    now = time.time() if now is None else now
+    found: dict[int, dict] = {}
     for status in UNFINISHED_STATUSES:
         request = Request(
             f"{api_url}/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
@@ -132,11 +153,18 @@ def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str
         )
         try:
             with urlopen(request, timeout=20) as response:
-                found.update(int(run["id"]) for run in json.loads(response.read())["workflow_runs"])
+                found.update((int(run["id"]), run) for run in json.loads(response.read())["workflow_runs"])
         except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError):
             return None
-    found.discard(run_id)
-    return sorted(found)
+    found.pop(run_id, None)
+    live = []
+    for other, run in sorted(found.items()):
+        if run_is_stalled(run, now):
+            print(f"freshness probe: run {other} has been {run.get('status')} since "
+                  f"{run.get('created_at')}; not waiting for it", file=sys.stderr)
+        else:
+            live.append(other)
+    return live
 
 
 def main(argv: list[str] | None = None) -> int:

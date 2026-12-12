@@ -15,6 +15,10 @@ with the public deployment's `provenance.json` before installing tools or fetchi
 Only an identical upstream SHA **and** generator revision skip the build. Missing, malformed or
 unreachable provenance attempts a build; failed builds or deployments leave the previous public
 provenance in place, so later checks retry. Main pushes and manual runs always rebuild.
+A scheduled check that finds another run of the workflow unfinished builds nothing and leaves
+the update to that run, except a run GitHub has kept queued for over an hour without starting
+it, or any run older than 13 hours: no live run is that old, and GitHub once left a scheduled
+run queued, with no job, for days, which kept every later check from building.
 
 The build fetches exactly that captured commit with full history, publishes only the
 regular `Blueprint/**/*.md`, `Problems/*.md` and `Library/**/*.md` blobs from that tree,
@@ -28,6 +32,16 @@ upstream source on GitHub, and deploys only after the source
 set, page mapping, math output, relative links and artifact size all pass their gates.
 mdBook's single-page print view is disabled: it repeats every chapter in one file of about
 350 MB that no browser opens, and with it the artifact exceeded GitHub Pages' 1 GB limit.
+
+The mdBook is v0.5.4 built from its tag commit with
+[`patches/mdbook-0.5.4-render-pages-without-the-toc.patch`](patches/mdbook-0.5.4-render-pages-without-the-toc.patch)
+applied (the workflow builds it with Cargo and caches it). Stock mdBook gives every page's
+template a copy of the whole table of contents, which only `toc.js` and `toc.html` read: each
+page clones it and serializes it again, so rendering grows with the square of the page count.
+At about 33,000 pages its HTML backend took 40 minutes and pushed the job past its time
+limit. The patch drops the table of contents from the page data once those two files are
+written; the rendered files are byte-for-byte the same, and the backend takes under a minute.
+The build job may run for six hours, the most a GitHub-hosted runner allows.
 For the same limit, formulas ship as TeX and are rendered in the reader's browser:
 pre-rendered KaTeX HTML averaged 2.9 KB per formula and had grown to more than half of a
 1,026 MB artifact.
@@ -81,8 +95,9 @@ group; production runs are serialized. No upstream dispatcher or additional secr
 ## Local build
 
 Requires Python with the standard-library features used by the scripts, Git, Node with npm,
-mdBook and Pagefind Extended. Use [.github/workflows/pages.yml](.github/workflows/pages.yml)
-for the tested build environment and executable pins,
+the patched mdBook (stock mdBook v0.5.4 renders the same files, far more slowly) and Pagefind
+Extended. Use [.github/workflows/pages.yml](.github/workflows/pages.yml)
+for the tested build environment, executable pins and the mdBook build,
 [package.json](package.json) and [package-lock.json](package-lock.json) for the Node dependency,
 and [book.toml](book.toml) for the mdBook configuration and preprocessor commands:
 

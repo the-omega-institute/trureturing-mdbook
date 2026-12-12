@@ -32,6 +32,9 @@
 !/scripts/katex_page.js
 !/scripts/search_titles.py
 !/scripts/search_titles.js
+!/patches/
+/patches/*
+!/patches/mdbook-0.5.4-render-pages-without-the-toc.patch
 !/package.json
 !/package-lock.json
 !/tests/

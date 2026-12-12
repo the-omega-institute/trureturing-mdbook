@@ -51,7 +51,8 @@ jobs:
     needs: probe
     if: needs.probe.outputs.build_required == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # GitHub-hosted runners stop any job at six hours.
+    timeout-minutes: 360
     concurrency:
       group: github-pages-build-${{ github.ref }}
       cancel-in-progress: false
@@ -83,30 +84,42 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.tool_cache }}/trureturing-mdbook-tools
-          key: site-tools-${{ runner.os }}-${{ runner.arch }}-mdbook-0.5.4-pagefind-1.5.2
+          key: site-tools-${{ runner.os }}-${{ runner.arch }}-mdbook-0.5.4-${{ hashFiles('patches/mdbook-0.5.4-*.patch') }}-pagefind-1.5.2
 
       - name: Install pinned site tools on cache miss
         shell: bash
         run: |
           set -euo pipefail
           TOOL_ROOT="$RUNNER_TOOL_CACHE/trureturing-mdbook-tools"
+          # mdBook v0.5.4 (tag commit below) with patches/mdbook-0.5.4-*.patch applied: stock
+          # mdBook copies the whole table of contents for every page, which made rendering
+          # quadratic in the page count and outgrew the job's time limit.
+          MDBOOK_COMMIT=2ea30c00f00647d2b3f4c0f79b3e0e1eabc0b66d
+          MDBOOK_PATCHES="$(cat patches/mdbook-0.5.4-*.patch | sha256sum | cut -d' ' -f1)"
           tools_ok=true
           test -x "$TOOL_ROOT/bin/mdbook" || tools_ok=false
           test -x "$TOOL_ROOT/bin/pagefind_extended" || tools_ok=false
           if [[ "$tools_ok" == true ]]; then
             [[ "$("$TOOL_ROOT/bin/mdbook" --version)" == "mdbook v0.5.4" ]] || tools_ok=false
+            [[ "$(cat "$TOOL_ROOT/mdbook-build" 2>/dev/null)" == "$MDBOOK_COMMIT $MDBOOK_PATCHES" ]] || tools_ok=false
             [[ "$("$TOOL_ROOT/bin/pagefind_extended" --version)" == "pagefind 1.5.2" ]] || tools_ok=false
           fi
           if [[ "$tools_ok" != true ]]; then
             rm -rf "$TOOL_ROOT"
             mkdir -p "$TOOL_ROOT/bin"
 
-            curl --fail --location --retry 3 --silent --show-error \
-              --output "$RUNNER_TEMP/mdbook.tar.gz" \
-              https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
-            echo "3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7  $RUNNER_TEMP/mdbook.tar.gz" \
-              | sha256sum --check --strict
-            tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$TOOL_ROOT/bin"
+            MDBOOK_SRC="$RUNNER_TEMP/mdbook-src"
+            git init --quiet "$MDBOOK_SRC"
+            git -C "$MDBOOK_SRC" fetch --quiet --depth 1 --no-tags https://github.com/rust-lang/mdBook.git "$MDBOOK_COMMIT"
+            git -C "$MDBOOK_SRC" checkout --quiet --detach FETCH_HEAD
+            test "$(git -C "$MDBOOK_SRC" rev-parse HEAD)" = "$MDBOOK_COMMIT"
+            for patch in patches/mdbook-0.5.4-*.patch; do
+              git -C "$MDBOOK_SRC" apply --verbose "$GITHUB_WORKSPACE/$patch"
+            done
+            cargo --version
+            cargo build --manifest-path "$MDBOOK_SRC/Cargo.toml" --release --locked --bin mdbook
+            install -m 0755 "$MDBOOK_SRC/target/release/mdbook" "$TOOL_ROOT/bin/mdbook"
+            echo "$MDBOOK_COMMIT $MDBOOK_PATCHES" > "$TOOL_ROOT/mdbook-build"
 
             curl --fail --location --retry 3 --silent --show-error \
               --output "$RUNNER_TEMP/pagefind.tar.gz" \
