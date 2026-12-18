@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import posixpath
@@ -184,10 +185,20 @@ def directory_set(entries: list[SourceEntry]) -> set[bytes]:
     return directories
 
 
+# The longest file name Linux filesystems accept, in bytes.
+NAME_MAX = 255
+
+
 def nav_path(directory: bytes) -> bytes:
     # Keep every navigation page a direct child file. Hex encodes arbitrary Git
-    # path bytes injectively and cannot collide with a file/dir boundary.
-    return b"_nav/" + directory.hex().encode("ascii") + b".md"
+    # path bytes injectively and cannot collide with a file/dir boundary. It doubles
+    # the length, so a directory deeper than about 125 bytes would exceed the file
+    # name limit once mdBook names the page <hex>.html; such a page is named by the
+    # path's SHA-256 after "s-" instead, which no hex name contains.
+    name = directory.hex()
+    if len(name) + len(".html") > NAME_MAX:
+        name = "s-" + hashlib.sha256(directory).hexdigest()
+    return b"_nav/" + name.encode("ascii") + b".md"
 
 
 def direct_children(

@@ -277,6 +277,24 @@ class BuildSiteTests(unittest.TestCase):
         self.assertNotIn(b"/", first[len(b"_nav/") :])
         self.assertNotIn(b"/", second[len(b"_nav/") :])
 
+    def test_nav_names_of_deep_directories_fit_the_file_name_limit(self) -> None:
+        # Upstream reached this depth on 2026-12-18: its hex name took 257 bytes.
+        deep = (b"Blueprint/D5/S3/Analytic/ShiftedXiPoisson/AnchoredSampling/Curvature/"
+                b"MovingCapWeakGap/ContactFace/CutoffResponse/FirstVariation")
+        names = {}
+        for directory in (deep, deep + b"/Next", deep[:-1] + b"m", b"B" * 125, b"B" * 126, b"B" * 300):
+            path = build_site.nav_path(directory)
+            name = path[len(b"_nav/") :]
+            self.assertTrue(path.startswith(b"_nav/") and path.endswith(b".md"))
+            self.assertNotIn(b"/", name)
+            self.assertLessEqual(len(name[: -len(b".md")] + b".html"), 255)
+            names[name] = directory
+        self.assertEqual(len(names), 6)
+        # Every name that fits keeps its hex form, so published URLs do not move.
+        self.assertEqual(build_site.nav_path(b"B" * 125), b"_nav/" + (b"B" * 125).hex().encode() + b".md")
+        self.assertTrue(build_site.nav_path(b"B" * 126).startswith(b"_nav/s-"))
+        self.assertTrue(build_site.nav_path(deep).startswith(b"_nav/s-"))
+
     def test_blob_content_mutation_fails_closed(self) -> None:
         self.make_fixture()
         build_site.build_site(self.upstream, self.output)
@@ -288,10 +306,12 @@ class BuildSiteTests(unittest.TestCase):
 
     def test_unicode_space_and_long_paths_are_projected_and_verified(self) -> None:
         long_name = "long-" + "segment-" * 20 + ".md"
+        deep = "Blueprint/" + "/".join(f"Level{index:02d}Directory" for index in range(10))
         paths = [
             "Blueprint/目录 with space/文件 名.md",
             "Blueprint/纯中文.md",
             f"Blueprint/long names/{long_name}",
+            f"{deep}/Leaf.md",
         ]
         for index, path in enumerate(paths):
             self.write(path, f"# Page {index}\n")
@@ -308,6 +328,9 @@ class BuildSiteTests(unittest.TestCase):
             f"({build_site.UPSTREAM_REPOSITORY}/tree/{sha}/Blueprint/%E7%9B%AE%E5%BD%95%20with%20space)",
             nav.read_text(encoding="utf-8"),
         )
+        deep_nav = self.output / os.fsdecode(build_site.nav_path(deep.encode()))
+        self.assertTrue(deep_nav.name.startswith("s-"))
+        self.assertIn(f"/tree/{sha}/{deep})", deep_nav.read_text(encoding="utf-8"))
         book = self.root / "book"
         book.mkdir()
         (book / "provenance.json").write_bytes(
@@ -323,8 +346,8 @@ class BuildSiteTests(unittest.TestCase):
 
         result = verify_site.verify(self.upstream, self.output, book)
 
-        self.assertEqual(result["source_files"], 3)
-        self.assertEqual(result["mapped_pages"], 4)
+        self.assertEqual(result["source_files"], 4)
+        self.assertEqual(result["mapped_pages"], 5)
 
     def test_publication_predicate_preserves_all_git_path_bytes(self) -> None:
         long_name = "x" * 197 + ".md"

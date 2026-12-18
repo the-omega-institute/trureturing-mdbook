@@ -12,7 +12,8 @@ permissions: {}
 
 # Builds and deployments are serialized per ref by job-level groups. A scheduled check
 # that finds another run unfinished builds nothing rather than queueing behind it, where
-# the next check would cancel it.
+# the next check would cancel it. A run unfinished for more than three hours is stuck
+# (GitHub can leave one queued with no jobs, beyond cancelling or deleting) and is passed over.
 
 jobs:
   probe:
@@ -83,16 +84,20 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.tool_cache }}/trureturing-mdbook-tools
-          key: site-tools-${{ runner.os }}-${{ runner.arch }}-mdbook-0.5.4-pagefind-1.5.2
+          key: site-tools-${{ runner.os }}-${{ runner.arch }}-mdbook-0.5.4-${{ hashFiles('patches/mdbook-0.5.4-linear-page-render.patch') }}-pagefind-1.5.2
 
       - name: Install pinned site tools on cache miss
         shell: bash
         run: |
           set -euo pipefail
           TOOL_ROOT="$RUNNER_TOOL_CACHE/trureturing-mdbook-tools"
+          MDBOOK_COMMIT=2ea30c00f00647d2b3f4c0f79b3e0e1eabc0b66d # v0.5.4
+          MDBOOK_PATCH="$GITHUB_WORKSPACE/patches/mdbook-0.5.4-linear-page-render.patch"
+          patch_sum="$(sha256sum "$MDBOOK_PATCH" | cut -d ' ' -f 1)"
           tools_ok=true
           test -x "$TOOL_ROOT/bin/mdbook" || tools_ok=false
           test -x "$TOOL_ROOT/bin/pagefind_extended" || tools_ok=false
+          [[ "$(cat "$TOOL_ROOT/mdbook-patch.sha256" 2>/dev/null)" == "$patch_sum" ]] || tools_ok=false
           if [[ "$tools_ok" == true ]]; then
             [[ "$("$TOOL_ROOT/bin/mdbook" --version)" == "mdbook v0.5.4" ]] || tools_ok=false
             [[ "$("$TOOL_ROOT/bin/pagefind_extended" --version)" == "pagefind 1.5.2" ]] || tools_ok=false
@@ -101,12 +106,21 @@ jobs:
             rm -rf "$TOOL_ROOT"
             mkdir -p "$TOOL_ROOT/bin"
 
-            curl --fail --location --retry 3 --silent --show-error \
-              --output "$RUNNER_TEMP/mdbook.tar.gz" \
-              https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
-            echo "3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7  $RUNNER_TEMP/mdbook.tar.gz" \
-              | sha256sum --check --strict
-            tar -xzf "$RUNNER_TEMP/mdbook.tar.gz" -C "$TOOL_ROOT/bin"
+            # mdBook v0.5.4 from its tagged commit, with one patch: stock mdBook copies the
+            # whole chapter list into every page's template data, so rendering grows with the
+            # square of the chapter count (over 40 minutes for 34,000 pages, past the job's
+            # timeout). Patched, it takes minutes, and every page is byte-for-byte the same.
+            MDBOOK_SRC="$RUNNER_TEMP/mdbook-src"
+            git init --quiet "$MDBOOK_SRC"
+            git -C "$MDBOOK_SRC" fetch --quiet --depth 1 --no-tags \
+              https://github.com/rust-lang/mdBook.git "$MDBOOK_COMMIT"
+            git -C "$MDBOOK_SRC" checkout --quiet --detach FETCH_HEAD
+            test "$(git -C "$MDBOOK_SRC" rev-parse HEAD)" = "$MDBOOK_COMMIT"
+            git -C "$MDBOOK_SRC" apply "$MDBOOK_PATCH"
+            cargo --version
+            cargo build --release --locked --manifest-path "$MDBOOK_SRC/Cargo.toml"
+            cp "$MDBOOK_SRC/target/release/mdbook" "$TOOL_ROOT/bin/mdbook"
+            echo "$patch_sum" > "$TOOL_ROOT/mdbook-patch.sha256"
 
             curl --fail --location --retry 3 --silent --show-error \
               --output "$RUNNER_TEMP/pagefind.tar.gz" \

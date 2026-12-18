@@ -15,6 +15,10 @@ with the public deployment's `provenance.json` before installing tools or fetchi
 Only an identical upstream SHA **and** generator revision skip the build. Missing, malformed or
 unreachable provenance attempts a build; failed builds or deployments leave the previous public
 provenance in place, so later checks retry. Main pushes and manual runs always rebuild.
+A scheduled check that finds another run of the workflow unfinished builds nothing and leaves
+the update to that run. A run unfinished for more than three hours is stuck rather than
+building and is passed over: GitHub once left a run queued with no jobs, beyond cancelling or
+deleting, and it held back every scheduled build for 11 days.
 
 The build fetches exactly that captured commit with full history, publishes only the
 regular `Blueprint/**/*.md`, `Problems/*.md` and `Library/**/*.md` blobs from that tree,
@@ -23,7 +27,8 @@ whose only content is one subdirectory shares the entry of that subdirectory, so
 `Blueprint / D5` is one entry), the home page, an
 external open problems page, a first-parent changelog covering the last 7 dates with changes,
 and a provenance record. It then
-builds with pinned mdBook, KaTeX under Node and Pagefind Extended, links every page back to its
+builds with pinned mdBook (built from source with one patch, see below), KaTeX under Node and
+Pagefind Extended, links every page back to its
 upstream source on GitHub, and deploys only after the source
 set, page mapping, math output, relative links and artifact size all pass their gates.
 mdBook's single-page print view is disabled: it repeats every chapter in one file of about
@@ -81,7 +86,7 @@ group; production runs are serialized. No upstream dispatcher or additional secr
 ## Local build
 
 Requires Python with the standard-library features used by the scripts, Git, Node with npm,
-mdBook and Pagefind Extended. Use [.github/workflows/pages.yml](.github/workflows/pages.yml)
+the patched mdBook described below and Pagefind Extended. Use [.github/workflows/pages.yml](.github/workflows/pages.yml)
 for the tested build environment and executable pins,
 [package.json](package.json) and [package-lock.json](package-lock.json) for the Node dependency,
 and [book.toml](book.toml) for the mdBook configuration and preprocessor commands:
@@ -98,6 +103,25 @@ python3 scripts/search_titles.py "$SITE_SRC" book
 pagefind_extended --site book --force-language zh
 python3 scripts/verify-site.py /path/to/trureturing "$SITE_SRC" book
 ```
+
+mdBook is v0.5.4 built from its tagged commit with
+[patches/mdbook-0.5.4-linear-page-render.patch](patches/mdbook-0.5.4-linear-page-render.patch).
+Stock mdBook puts the whole chapter list, which only `toc.js` and `toc.html` read, into the
+template data of every page and copies it a few times per page, so rendering grows with the
+square of the chapter count: at 34,000 chapters it took over 40 of the build job's 45 minutes,
+and most builds timed out. The patch drops the list once those two files are rendered; the
+book renders in about two minutes and every output file is byte-for-byte the same. The
+workflow caches the binary under a key that includes the patch's hash. To build it locally:
+
+```sh
+git clone --branch v0.5.4 https://github.com/rust-lang/mdBook.git mdbook-src
+git -C mdbook-src apply "$PWD/patches/mdbook-0.5.4-linear-page-render.patch"
+cargo build --release --locked --manifest-path mdbook-src/Cargo.toml
+```
+
+Navigation pages live flat under `_nav/`, named by the hex of the directory path. A directory
+deeper than about 125 bytes would give a name longer than the 255-byte file name limit once
+mdBook writes it as HTML, so such a page is named `s-` and the SHA-256 of the path instead.
 
 To reproduce a captured snapshot even if upstream HEAD has moved, add
 `--upstream-sha <full-commit-SHA>` to `build-site.py`. The checkout must contain that commit's

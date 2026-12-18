@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -23,6 +23,7 @@ PROVENANCE_URL = "https://the-omega-institute.github.io/trureturing-mdbook/prove
 SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 GENERATOR_INPUTS = (
     "book.toml", ".github/workflows/pages.yml", "package.json", "package-lock.json",
+    "patches/mdbook-0.5.4-linear-page-render.patch",
     "scripts/build-site.py", "scripts/build_warnings.py", "scripts/escape_pseudo_links.py",
     "scripts/katex_render.js", "scripts/katex_page.js", "scripts/math_scan.py", "scripts/open_problems.py",
     "scripts/render_katex.py",
@@ -32,6 +33,12 @@ GENERATOR_INPUTS = (
 )
 WORKFLOW_FILE = "pages.yml"
 UNFINISHED_STATUSES = ("in_progress", "queued", "requested", "waiting", "pending")
+# The longest legitimate run is a probe, a build and a deployment one after another
+# (5 + 45 + 10 minutes of job timeouts) plus runner and concurrency queueing. GitHub can
+# also leave a run "queued" with no jobs, where it can be neither cancelled nor deleted:
+# run 47899699937 sat so from 2026-12-07 and held back every scheduled build for 11 days.
+# A run still unfinished this long after it started is stuck, not building.
+STUCK_AFTER = timedelta(hours=3)
 FRESHNESS_POLICY = (
     "Upstream changes are checked on a nominal 15-minute schedule. "
     "GitHub may delay or skip scheduled runs, and builds and deployment take additional time. "
@@ -116,13 +123,16 @@ def probe(upstream: str, ref: str, provenance_url: str, *, force: bool = False) 
     }
 
 
-def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str) -> list[int] | None:
+def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str, *,
+                          now: datetime | None = None) -> list[int] | None:
     """Ids of this workflow's other unfinished runs, or None when GitHub cannot be asked.
 
     A scheduled check that found one leaves the update to it instead of queueing behind
-    it, where the next check would cancel it.
+    it, where the next check would cancel it. A run unfinished for longer than
+    STUCK_AFTER will never do the update, so it is reported and passed over.
     """
-    found: set[int] = set()
+    now = now or datetime.now(timezone.utc)
+    started: dict[int, tuple[datetime, timedelta]] = {}
     for status in UNFINISHED_STATUSES:
         request = Request(
             f"{api_url}/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
@@ -132,11 +142,24 @@ def other_unfinished_runs(api_url: str, repository: str, run_id: int, token: str
         )
         try:
             with urlopen(request, timeout=20) as response:
-                found.update(int(run["id"]) for run in json.loads(response.read())["workflow_runs"])
-        except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError):
+                for run in json.loads(response.read())["workflow_runs"]:
+                    # A re-run keeps its created_at but restarts run_started_at.
+                    stamp = run.get("run_started_at") or run["created_at"]
+                    began = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                    # TypeError for a timestamp without a zone: an unusable answer.
+                    started[int(run["id"])] = (began, now - began)
+        except (OSError, URLError, HTTPException, ValueError, KeyError, TypeError, AttributeError):
             return None
-    found.discard(run_id)
-    return sorted(found)
+    started.pop(run_id, None)
+    unfinished = []
+    for other, (began, age) in sorted(started.items()):
+        if age > STUCK_AFTER:
+            print(f"freshness probe: run {other} has been unfinished since "
+                  f"{began.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}; treating it as stuck",
+                  file=sys.stderr)
+        else:
+            unfinished.append(other)
+    return unfinished
 
 
 def main(argv: list[str] | None = None) -> int:
