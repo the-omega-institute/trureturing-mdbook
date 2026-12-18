@@ -1,0 +1,15 @@
+diff --git a/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs b/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
+index 8edac3c..a340048 100644
+--- a/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
++++ b/crates/mdbook-html/src/html_handlebars/hbs_renderer.rs
+@@ -412,6 +412,10 @@ impl Renderer for HtmlHandlebars {
+             fs::write(destination.join("CNAME"), format!("{cname}\n"))?;
+         }
+ 
++        // Only toc.js and toc.html, rendered above, read the chapter list. Every page
++        // would copy it a few times, which makes rendering quadratic in the chapters.
++        data.remove("chapters");
++
+         for (i, chapter_tree) in chapter_trees.iter().enumerate() {
+             let previous = (i != 0).then(|| chapter_trees[i - 1].chapter);
+             let next = (i != chapter_trees.len() - 1).then(|| chapter_trees[i + 1].chapter);

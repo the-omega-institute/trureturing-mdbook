@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import functools
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,6 +13,10 @@ import unittest
 
 import test_build_site as fixtures
 from scripts import site_freshness as freshness
+
+
+def stamp(moment):
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class FreshnessTests(unittest.TestCase):
@@ -124,12 +129,16 @@ class FreshnessTests(unittest.TestCase):
     def serve_runs(self, runs_by_status):
         owner = self
         self.api_requests = []
+        recent = stamp(datetime.now(timezone.utc) - timedelta(minutes=1))
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 owner.api_requests.append((self.path, self.headers.get("Authorization")))
                 status = self.path.rsplit("status=", 1)[1].split("&", 1)[0]
-                body = json.dumps({"workflow_runs": [{"id": run} for run in runs_by_status.get(status, [])]})
+                runs = [run if isinstance(run, dict) else {"id": run, "created_at": recent,
+                                                           "run_started_at": recent}
+                        for run in runs_by_status.get(status, [])]
+                body = json.dumps({"workflow_runs": runs})
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(body.encode())
@@ -154,6 +163,29 @@ class FreshnessTests(unittest.TestCase):
         # GitHub cannot be asked: build as usual rather than skip.
         self.assertIsNone(freshness.other_unfinished_runs("http://127.0.0.1:0", "o/r", 7, "t"))
 
+    def test_runs_unfinished_past_the_stuck_limit_are_passed_over(self):
+        now = datetime(2026, 12, 18, 19, 0, tzinfo=timezone.utc)
+        ghost = {"id": 5, "created_at": "2026-12-07T19:13:59Z", "run_started_at": "2026-12-07T19:13:59Z"}
+        building = {"id": 6, "created_at": stamp(now - timedelta(minutes=50)),
+                    "run_started_at": stamp(now - timedelta(minutes=50))}
+        # A re-run keeps its old created_at; its run_started_at says it is running now.
+        rerun = {"id": 8, "created_at": "2026-12-01T00:00:00Z",
+                 "run_started_at": stamp(now - timedelta(minutes=5))}
+        api = self.serve_runs({"queued": [ghost], "in_progress": [building, rerun]})
+        self.assertEqual(freshness.other_unfinished_runs(api, "o/r", 9, "t", now=now), [6, 8])
+        api = self.serve_runs({"queued": [ghost]})
+        self.assertEqual(freshness.other_unfinished_runs(api, "o/r", 9, "t", now=now), [])
+        # Without run_started_at the creation time is the age.
+        api = self.serve_runs({"queued": [{"id": 5, "created_at": "2026-12-07T19:13:59Z"}]})
+        self.assertEqual(freshness.other_unfinished_runs(api, "o/r", 9, "t", now=now), [])
+        # A run that cannot be aged is an unusable answer: build as usual rather than skip.
+        for broken in ({"id": 5}, {"id": 5, "created_at": "yesterday"},
+                       {"id": 5, "created_at": "2026-12-18T18:59:00"}, {"id": 5, "created_at": 3},
+                       {"id": 5, "created_at": None, "run_started_at": None}):
+            with self.subTest(run=broken):
+                api = self.serve_runs({"queued": [broken]})
+                self.assertIsNone(freshness.other_unfinished_runs(api, "o/r", 9, "t", now=now))
+
     def test_scheduled_check_builds_nothing_while_another_run_is_unfinished(self):
         self.prepare()
         self.payload["upstream_sha"] = "0" * 40  # the deployment is stale
@@ -161,15 +193,21 @@ class FreshnessTests(unittest.TestCase):
         command = [sys.executable, str(fixtures.ROOT / "scripts/site_freshness.py"),
                    "--upstream", str(self.upstream), "--ref", "refs/heads/main",
                    "--provenance-url", self.url, "--skip-while-running"]
+        stuck = {"id": 40, "created_at": "2026-12-07T19:13:59Z", "run_started_at": "2026-12-07T19:13:59Z"}
         for runs, required, reason in (({"in_progress": [41, 42]}, "false", "run 41 is unfinished"),
-                                       ({"in_progress": [42]}, "true", "upstream-changed")):
+                                       ({"in_progress": [42]}, "true", "upstream-changed"),
+                                       ({"queued": [stuck], "in_progress": [42]}, "true", "upstream-changed"),
+                                       ({"queued": [stuck, 41]}, "false", "run 41 is unfinished")):
             with self.subTest(runs=runs):
                 environment = {**os.environ, "GITHUB_API_URL": self.serve_runs(runs),
                                "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "42", "GITHUB_TOKEN": "t"}
-                result = json.loads(subprocess.run(command, check=True, capture_output=True, text=True,
-                                                   env=environment).stdout)
+                completed = subprocess.run(command, check=True, capture_output=True, text=True,
+                                           env=environment)
+                result = json.loads(completed.stdout)
                 self.assertEqual((result["build_required"], result["reason"]), (required, reason))
                 self.assertEqual(result["upstream_sha"], self.sha)
+                self.assertEqual("run 40 has been unfinished since 2026-12-07T19:13:59Z" in completed.stderr,
+                                 "queued" in runs)
 
     def test_upstream_probe_failure_does_not_publish_invented_revision(self):
         self.prepare()
